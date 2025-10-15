@@ -1,0 +1,521 @@
+**Web App- SOC Outbound Pre Alert (Final PRD)**
+Version: Final — Consolidated
+Workflow: Login Page → Dashboard → Submit Report → Landing Page Modal → Pre Alert Details
+
+1. Executive summary
+Build a Next.js web app that lets SOC Backroom staff (OPS Coordinators/PIC and Data Team) encode outbound dispatch records into a
+Google Sheets-backed system using a modern spreadsheet-like Submit Report UI. Data Team verifies entries, generates CSV files per batch (default),
+and Pre Alerts show generated files and delivery log. Supervisors/Managers (FTE) login via Gmail OAuth and have full access including hub reference management.
+Draft work is saved locally. Seatalk bot integration (sending CSVs to hub group chats) is planned but deferred.
+
+2. Objectives & success metrics
+**Objectives**
+- Fast, accurate bulk encoding of dispatch data with spreadsheet-like editing.
+- Single source of truth in Google Sheets.
+- Data Team verification that triggers CSV generation by batch.
+- Clear status tracking (Pending / Ongoing / Done) and Pre Alerts.
+- Role-based access with Backroom and FTE distinctions.
+
+**Success metrics**
+- 100% of outbound dispatches encoded through app within 30 days of rollout.
+- Average time from submit to verify < 10 minutes.
+- Zero failed CSV deliveries after Seatalk integration pilot.
+- User satisfaction >= 4/5 in pilot.
+
+**Stakeholders**
+- SOC PIC / OPS Coordinators (submitters)
+- SOC Data Team (verifiers / editors)
+- SOC Supervisors / Managers (FTE)
+- LM Hub recipients
+- Product owner
+
+
+4. High-level workflow
+   
+1. User opens web app.
+2. Login Page:
+    - Role selector: FTE | Backroom.
+    - FTE: Gmail OAuth.
+    - Backroom: Ops ID + Password (default SOC5-Outbound for first-time).
+    - Force password change on first login.
+    - Role detection from Users sheet.
+3. Dashboard (landing after login).
+4. Submit Report:
+    - Landing Page Modal → Agree & Continue → Editable table UI (max 50 rows).
+    - Save draft to localStorage; Submit rows to Dispatches sheet.
+5. Pre Alert Details:
+    - Data Team verifies rows → generate CSV per-batch (default) → Pre Alerts list shows CSV links and delivery logs. Seatalk send deferred.
+
+
+5. Platform & tech constraints 
+  - Frontend: Next.js (React). Suggested UI stack: Radix UI + Tailwind CSS or MUI, Framer Motion for animations. Use TanStack Table / react-virtual for grid.
+  - Backend: Next.js API routes or Node microservice. Use Google Sheets API (service account). Store CSVs in Google Drive or app storage.
+  - Auth: Backroom via Ops ID + password; FTE via Gmail OAuth.
+  - Drafts: localStorage scoped to ops_id.
+  - Hosting: Vercel or equivalent. Secrets stored in env/secret manager.
+  - Rate limits: implement exponential backoff for Google API usage.
+
+
+6. Google Sheets references
+Spreadsheet ID: 16jyeUx8vprEftLeYmKXbuS3W7aw_sat96EKr3kuOJHQ
+
+Sheets:
+  - User (A1:C1): Ops ID | Name | Role
+  - outbound map (A1:D1): cluster | hub name | region | Dock #
+  - Dispatches (schema detailed later)
+  - Hubs (recommended for LM Hub Reference CRUD)
+
+
+7. Authentication & Login (detailed)
+**Login page UI**
+  - Role toggle: FTE | Backroom.
+  - Backroom fields:
+      - Ops ID (editable)
+      - Name (read-only, auto-filled)
+      - Password (editable)
+  - Show helper text under each field.
+  - First-time Backroom default password hint: SOC5-Outbound
+  - Ops ID lookup endpoint: GET /api/lookups/user?ops_id={ops_id}
+
+
+**Login flows**
+  - Backroom:
+    - Enter Ops ID → lookup Name & Role.
+    - Enter Password → POST /api/auth/login.
+    - If must_change_password true, force change via modal.
+  
+  - FTE:
+    - Sign in with Google (OAuth). Backend checks an allowlist of FTE emails.
+  - Password & security
+    - Default first-time password: SOC5-Outbound (displayed as hint).
+    - Must-change-password enforced on first successful login.
+    - Passwords hashed with bcrypt.
+
+
+8. Navigation & role-based menus
+  - PIC / OPS Coordinator (Backroom):
+    - Dashboard, Submit Report, Pre Alerts.
+  - Data Team (Backroom) & FTE (Gmail):
+    - Dashboard, Submit Report, LM Hub Reference (CRUD), Pre Alerts.
+  - UI hides controls by role, but server-side checks enforce permissions.
+
+
+9. Submit Report flow (Landing Modal + Editable Table)
+  - From nav click Submit Report.
+  - Landing Modal with instruction text; must click "Agree & Continue".
+  - Editable grid appears (modern spreadsheet UI).
+  - Max 50 rows per session.
+  - Autosave drafts to localStorage.
+  - Submit All calls POST /api/submit-rows (server validates & appends rows to Dispatches sheet).
+
+
+10. Table header (final order) & per-column behavior
+  1. Cluster Name — autocomplete after 3 chars, values from outbound map.
+  2. Station (Hub name) — auto-filled; auto-split on multi-hub cluster.
+  3. Region — select list (InterSOC, RC, MM/GMA, GMA SOL, GMA NOL, SOL, SOL IIS, VisMin).
+  4. Batch # — server assigned ordinal (1st, 2nd, 3rd...).
+  5. Count of TO — integer >= 0.
+  6. Total OID Loaded — integer >= 0.
+  7. Actual Docked Time — datetime picker.
+  8. Dock # — auto-filled from outbound map; editable; requires per-row dock_confirmed before submit.
+  9. Actual Depart Time — datetime picker; validated >= docked time.
+  10. Name of Processor — autocomplete after 3 chars.
+  11. LH Trip # — must start with LT, uppercase; adjacent hide/unhide control.
+  12. Plate # — uppercase; hideable.
+  13. Fleet Size — select: 4WH, 6W, 6WF, 10WH, CV; hideable.
+  14. Assigned PIC / OPS Coor — OPS ID input; auto-populates name.
+  15. System metadata — created_by, created_at, updated_at, verified_flag, verified_by, verified_at, status, seatalk_message_id, csv_file_link, notes.
+
+Field affordances: steppers for ints, inline validation, tooltips, keyboard navigation, date-time pickers respecting locale/timezone.
+
+
+11. Hide/Unhide behavior for Plate # and Fleet Size
+  - +/- icon beside LH Trip # header toggles visibility of Plate # and Fleet Size across the table.
+  - Toggle persisted in session and local draft.
+  - Hidden columns still part of row model and included in submit/export.
+  - Row details modal allows editing all fields even if columns hidden.
+
+12. Multi-hub auto-split behavior
+  - If cluster value maps to multiple hub rows (in outbound map), UI auto-splits to N rows and fills Station per row.
+  - Notify user with toast: "Cluster maps to N hubs — added N row(s)."
+
+    
+13. Validation rules (client + server)
+Client:
+  - Required: cluster_name, station_name, region, count_of_to, total_oid_loaded, dock_number (confirmed), actual_docked_time, assigned_ops_id.
+  - Numeric ints >= 0 for counts.
+  - actual_depart_time >= actual_docked_time.
+  - LH Trip/Plate uppercase enforced client-side.
+  - Max rows per submission: 50.
+Server (definitive):
+  - rows.length <= 50.
+  - Required fields check.
+  - Numeric validations.
+  - Date ordering check.
+  - LH Trip regex: ^LT[A-Z0-9]+$ (server uppercases).
+  - Plate regex: ^[A-Z0-9\s-]+$ (server uppercases).
+  - dock_confirmed must be true.
+  - Partial success allowed; return per-row result.
+
+14. Draft persistence (localStorage)
+  - Autosave every ~10s and on key actions.
+  - Key pattern: drafts:{ops_id}:submit_report:{session_id}.
+  - Draft store includes rows, hide/unhide flags, last_saved_at, ui_state.
+  - Retention default: 7 days.
+  - Export draft to JSON if needed.
+
+
+15. Dashboard & Pre Alerts
+Dashboard:
+  - Modern table, sortable, filterable, groupable, virtualized rows.
+  - Actions:
+  - View details (modal)
+  - Edit (Data Team)
+  - Verify (Data Team)
+
+Pre Alerts:
+  - Consolidated List of Pre alerts Sent. can view and filter by dates/months
+
+  [page view sample
+    
+    ----------------------------------------------------------------------------------------------------------------------------
+          Timestamp       |              Cluster                |   Hub Name        |  Reporter   |     Date     |  Data Team  |
+    ----------------------------------------------------------------------------------------------------------------------------
+     10/12/2025 15:36:32  | Boac Hub,Marinduque Hub,Boac Hub 2  |   Boac Hub        |  Juan Cruz  | Oct-11, 2025 |  (Data Team who tick the checkbox)
+    --------------------------------------------------------------------------------------------------------------
+     10/12/2025 15:36:32  | Boac Hub,Marinduque Hub,Boac Hub 2  |   Marinduque Hub  |  Juan Cruz  | Oct-11, 2025 |  (Data Team who tick the checkbox)
+    --------------------------------------------------------------------------------------------------------------
+     10/12/2025 15:36:32  | Boac Hub,Marinduque Hub,Boac Hub 2  |   Boac Hub 2      |  Juan Cruz  | Oct-11, 2025 |  (Data Team who tick the checkbox)
+    --------------------------------------------------------------------------------------------------------------
+
+
+16. LM Hub Reference (CRUD)
+  - Hubs sheet recommended for structured hub metadata and contact emails.
+  - CRUD UI & endpoints for Data Team/FTE only.
+  - Audit log HubsChangeLog sheet recommended.
+
+
+17. Data model — dispatch details sheet schema
+  - Dispatches sheet header row (exact order):
+    - dispatch_id,created_by_ops_id,created_by_name,created_at,timestamp,batch_label,batch_sequence,region,cluster_name,station_name,count_of_to,total_oid_loaded,dock_number,dock_confirmed,actual_docked_time,actual_depart_time,processor_name,lh_trip,plate_number,fleet_size,assigned_ops_id,assigned_ops_name,verified_flag,verified_by,verified_at,status,seatalk_message_id,csv_file_link,notes,updated_at
+
+**Field descriptions**
+  - dispatch_id: string (UUID), unique.
+  - created_by_ops_id: Ops ID of submitter.
+  - created_by_name: Name of submitter.
+  - created_at: server timestamp when row appended.
+  - timestamp: encode time from client.
+  - batch_label: ordinal string (1st, 2nd, ...), server computed.
+  - batch_sequence: integer for sorting.
+  - region: string.
+  - cluster_name: string (unique cluster
+  - station_name: string — hub/station name (one per row).
+  - count_of_to: integer — number of TO scanned for that station for this dispatch row.
+  - total_oid_loaded: integer — total OID loaded for that station.
+  - dock_number: string — dock number; auto-filled from outbound map but editable.
+  - dock_confirmed: boolean — true only when submitter explicitly confirms dock number in the UI.
+  - actual_docked_time: date-time — when truck actually docked.
+  - actual_depart_time: date-time — when truck actually departed (must be >= actual_docked_time).
+  - processor_name: string — person who processed the load (autocomplete).
+  - lh_trip: string — LH Trip #, must start with "LT" (uppercase).
+  - plate_number: string — truck plate, uppercase.
+  - fleet_size: string — enum: 4WH, 6W, 6WF, 10WH, CV.
+  - assigned_ops_id: string — OPS ID of assigned PIC / OPS Coor.
+  - assigned_ops_name: string — looked-up name of assigned OPS ID.
+  - verified_flag: boolean — set by Data Team when verified.
+  - verified_by: string — Ops ID of verifier.
+  - verified_at: date-time — timestamp of verification.
+  - status: string — enum: Pending, Ongoing, Done.
+  - seatalk_message_id: string — populated when Seatalk send occurs (deferred).
+  - csv_file_link: string (uri) — link to generated CSV file (Drive or download).
+  - notes: string — optional remarks.
+  - updated_at: date-time — updated timestamp.
+
+18. API contract — key endpoints (examples summarized)
+  - GET /api/lookups/user?ops_id=OPS123
+  - POST /api/auth/login (Backroom)
+  - POST /api/auth/oauth-login (FTE Gmail)
+  - POST /api/auth/change-password
+  - GET /api/lookups/clusters?region=&q=
+  - GET /api/lookups/hubs?cluster=
+  - POST /api/submit-rows
+  - GET /api/dispatches
+  - POST /api/verify-rows
+  - GET /api/hubs
+  - POST /api/hubs
+  - PUT /api/hubs/{hub_id}
+  - DELETE /api/hubs/{hub_id}
+  - POST /api/send-seatalk (deferred)
+SEE full PRD below for request/response examples and error codes
+
+19. Sample CSV (two rows)
+Header:
+dispatch_id,batch_label,station_name,region,count_of_to,total_oid_loaded,actual_docked_time,actual_depart_time,processor_name,lh_trip,plate_number,fleet_size,assigned_ops_id,assigned_ops_name,notes
+
+Rows:
+uuid-1,1st,Masbate Hub,FAR SOL,10,120,2025-10-12T07:30:00+08:00,2025-10-12T08:00:00+08:00,Juan Dela Cruz,LT0PA801K1G21,NAW 7996,4WH,OPS123,Juan Dela Cruz,Batch 1
+uuid-2,1st,Tugbo Hub,FAR SOL,8,95,2025-10-12T07:45:00+08:00,2025-10-12T08:15:00+08:00,Maria Clara,LT0PA801K1G22,NBC 1234,6W,OPS124,Maria Clara,Batch 1
+
+20. UI / UX & components (modern)
+    - Use Radix UI or MUI, Tailwind CSS, Framer Motion.
+    - Editable grid: TanStack Table + react-virtual.
+    - Autocomplete combobox with debounce.
+    - Date/time pickers supporting timezones.
+    - Toast notifications for autosplit and operations.
+    - Keyboard shortcuts and accessible ARIA attributes.
+
+21. Security, logging & audit
+    - HTTPS, JWT tokens, bcrypt-hashed passwords, least-privilege service account.
+    - Audit sheets: Dispatches edits log, HubsChangeLog.
+    - Error tracking (Sentry).
+
+22. Non-functional requirements
+    - Performance, availability, scalability and maintainability expectations 
+
+23. Error handling & ops
+    - Backoff strategies for Google API.
+    - Concurrency handling for batch sequence (recommend BatchCounters sheet).
+    - Partial success handling and per-row error reporting.
+
+24. Implementation notes & recommendations
+    - Centralize Sheets interaction in a service module.
+    - Use BatchCounters sheet for safe sequencing.
+    - Store CSVs in Drive and return shareable links.
+
+25. Testing & QA checklist
+    - Unit, integration, and E2E tests for flows: login, submit, verify, Hubs CRUD.
+    - Manual QA for key UX interactions.
+
+
+
+
+
+**API contract — key endpoints (examples summarized)**
+  - GET /api/lookups/user?ops_id=OPS123
+      - Purpose: retrieve user metadata (name, role, first-time flag).
+        Response 200:
+        {
+        "ops_id": "OPS123",
+        "name": "Juan Dela Cruz",
+        "role": "Data Team",
+        "is_first_time": false,
+        "must_change_password": false
+        }
+      - Response 404:
+        { "error": "Ops ID not found" }
+
+  
+  - POST /api/auth/oauth-login (Backroom)
+      - Request:
+        {
+        "ops_id": "OPS123",
+        "password": "SOC5-Outbound"
+        }
+      - Success Response 200:
+        {
+        "token": "eyJhbGci...",
+        "user": { "ops_id":"OPS123", "name":"Juan Dela Cruz", "role":"Ops Coor" },
+        "must_change_password": true
+        }
+      - Error 401:
+        { "error": "Invalid credentials" }
+
+  - POST /api/auth/oauth-login (FTE GMail)
+      - Request: { "provider":"google", "id_token":"<google-id-token>" }
+      - Response 200:
+        { "token":"...", "user":{ "email":"supervisor@company.com", "name":"Supervisor Name", "role":"FTE" } }
+      - Error 403 if email not allowed.
+      - 
+  - POST /api/auth/change-password
+      - Request:
+        { "ops_id": "OPS123", "old_password": "SOC5-Outbound", "new_password": "NewPass123!" }
+      - Success 200:
+        { "message": "Password updated" }
+      - Error 400:
+        { "error": "New password does not meet complexity rules" }
+
+  - GET /api/lookups/clusters?region=&q=
+  - GET /api/lookups/hubs?cluster=
+  - POST /api/submit-rows
+        - `Request body example (max 50 rows):
+            {
+            "submitted_by_ops_id": "OPS123",
+            "rows": [
+            {
+            "timestamp":"2025-10-12T08:15:30+08:00",
+            "region":"FAR SOL",
+            "cluster_name":"Masbate Hub,Tugbo Hub,Aroroy Hub",
+            "station_name":"Masbate Hub",
+            "count_of_to":10,
+            "total_oid_loaded":120,
+            "dock_number":"D1",
+            "dock_confirmed": true,
+            "actual_docked_time":"2025-10-12T07:30:00+08:00",
+            "actual_depart_time":"2025-10-12T08:00:00+08:00",
+            "processor_name":"Juan Dela Cruz",
+            "lh_trip":"LT0PA801K1G21",
+            "plate_number":"NAW 7996",
+            "fleet_size":"4WH",
+            "assigned_ops_id":"OPS456",
+            "notes":"Batch 1"
+            },
+            ...
+            ]
+            }`
+        - Server processing:
+            - Validate payload and rows.
+            - If cluster maps to multiple hubs but client submitted one row, server may expand to multiple rows (safety).
+            - Compute batch_sequence and batch_label for each resulting row per Station.
+            - Append rows to Dispatches sheet (atomic append where possible).
+      - Success 200 (partial success allowed):
+        `{
+        "results":[
+        { "rowIndex":0, "status":"created", "dispatch_id":"uuid-1", "batch_label":"1st", "batch_sequence":1 },
+        { "rowIndex":1, "status":"error", "error":"dock_confirmed must be true" }
+        ],
+        "created_count": 1,
+        "errors_count": 1
+        }`
+      - Errors:
+          - 400 if rows.length > 50 or payload malformed.
+          - 401 Unauthorized, 403 Forbidden (role restrictions), 429 Too Many Requests, 500 server errors.
+    
+  - GET /api/dispatches
+      - GET /api/dispatches?limit=50&offset=0&status=Pending&region=FAR%20SOL
+       `Response:
+        {
+        "total": 124,
+        "limit": 50,
+        "offset": 0,
+        "rows": [
+        { "dispatch_id":"uuid-1", "batch_label":"1st", "station_name":"Masbate Hub", "count_of_to":10, ... },
+        ...
+        ]
+        }
+        Verification & CSV generation`
+
+  - POST /api/verify-rows
+        Request:
+          {
+          "rows": ["uuid-1","uuid-2"],
+          "verified_by_ops_id":"OPSDATA1",
+          "send_csv": true,
+          "send_mode":"per_batch"
+          }
+
+    - Server actions:
+        - Verify role of requester (must be Data Team or FTE).
+        - Update Dispatches sheet for each row: set verified_flag, verified_by, verified_at, status -> Ongoing.
+        - Group rows per batch (if per_batch) and call CSV generation (internal).
+        - Save CSV file to Drive or storage; update csv_file_link in sheet.
+        - If Seatalk integration exists, call send; otherwise seatalk_status remains Pending.
+    - Success 200:
+      {
+      "results":[
+      { "batch_label":"1st", "dispatch_ids":["uuid-1","uuid-2"], "csv_link":"https://drive/.../batch_1.csv", "seatalk_status":"pending" }
+      ]
+      }
+    - Errors: 403 if not Data Team, 409 if already verified, 500 on failures.
+
+  - GET /api/hubs
+      - GET /api/hubs?limit=50&offset=0&active=true
+        - Response:
+          { "total": 50, "rows":[ { "hub_id":"hub-1", "hub_name":"Masbate Hub", "dock_number":"D1", ... }, ... ] }
+  
+  - POST /api/hubs
+      - Request:
+        { "hub_name":"New Hub", "region":"VisMin", "dock_number":"D4", "contact_person_name":"Ana", "contact_person_email":"ana@example.com", "seatalk_group_id":"group-xyz" }
+        Response 201:
+        { "hub_id":"hub-xxxxx", "created_at":"2025-10-12T09:00:00+08:00" }
+        
+  - PUT /api/hubs/{hub_id}
+      - Request: hub object updates.
+      - Response 200: { "hub_id":"hub-xxxxx", "updated_at":"..." }
+        
+  - DELETE /api/hubs/{hub_id}
+      - Prefer soft-delete: set active=false and write to HubsChangeLog sheet.
+        
+  - POST /api/send-seatalk (deferred)
+      - Request: { hub_group_id, csv_link, message }
+      - Response: { status:"sent", message_id:"..." } or { status:"failed", error:"..." }
+      - Implementation later.
+
+
+**High-Level System Architecture Overview**
+                      ┌────────────────────────────────────────┐
+                      │          End Users (Browser)           │
+                      │────────────────────────────────────────│
+                      │  • Backroom Staff (OPS Coor / PIC)     │
+                      │  • Data Team                           │
+                      │  • FTE Supervisors / Managers (Gmail)  │
+                      └────────────────────────────────────────┘
+                                       │
+                                       ▼
+          ┌────────────────────────────────────────────────────────┐
+          │                  FRONTEND (Next.js 14+)                 │
+          │────────────────────────────────────────────────────────│
+          │  • React + Tailwind / MUI + Radix UI                    │
+          │  • TanStack Table + react-virtual (editable grid)       │
+          │  • Framer Motion (animations)                           │
+          │  • localStorage (draft autosave)                        │
+          │  • NextAuth (OAuth via Google for FTE)                  │
+          │  • JWT (custom auth for Backroom users)                 │
+          │  • API calls → Next.js API routes                       │
+          └────────────────────────────────────────────────────────┘
+                                       │
+                                       ▼
+        ┌────────────────────────────────────────────────────────────┐
+        │                    BACKEND (Next.js API)                   │
+        │────────────────────────────────────────────────────────────│
+        │  • Node.js API Routes (serverless via Vercel)              │
+        │  • Express-style endpoints                                 │
+        │  • Auth: JWT + bcrypt                                      │
+        │  • Role-based access checks                                │
+        │  • CSV generation (fast-csv / csv-writer)                  │
+        │  • Logging: Sentry, Winston                                │
+        │  • Integration modules:                                    │
+        │     - Google Sheets Service (CRUD rows)                    │
+        │     - Google Drive Service (CSV upload & link)             │
+        │     - Seatalk (future webhook send)                        │
+        └────────────────────────────────────────────────────────────┘
+                                       │
+          ┌────────────────────────────────────────────────────────┐
+          │       GOOGLE CLOUD (Sheets & Drive via APIs)           │
+          │────────────────────────────────────────────────────────│
+          │  • Google Sheets Database (primary data layer)         │
+          │     - Users sheet (auth roles)                         │
+          │     - Dispatches sheet (encoded data)                  │
+          │     - Outbound map sheet (reference)                   │
+          │     - Hubs sheet (CRUD data)                           │
+          │     - BatchCounters + AuditLog sheets (optional)       │
+          │  • Google Drive (stores generated CSVs)                │
+          │  • Service Account (secure API access)                 │
+          └────────────────────────────────────────────────────────┘
+                                       │
+                                       ▼
+             ┌────────────────────────────────────────────────┐
+             │               Optional Integrations            │
+             │────────────────────────────────────────────────│
+             │  • Seatalk bot (for sending pre-alert CSVs)    │
+             │  • Email notifications (Google API / SMTP)     │
+             └────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
